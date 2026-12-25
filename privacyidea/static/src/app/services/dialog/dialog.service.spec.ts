@@ -16,9 +16,11 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  **/
-import { Component } from "@angular/core";
+import { Component, inject, provideZonelessChangeDetection } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
-import { MatDialog, MatDialogRef } from "@angular/material/dialog";
+import { MATERIAL_ANIMATIONS } from "@angular/material/core";
+import { MatDialog, MatDialogConfig, MatDialogRef } from "@angular/material/dialog";
+import { MatMenuModule } from "@angular/material/menu";
 import { AbstractDialogComponent } from "@components/shared/dialog/abstract-dialog/abstract-dialog.component";
 import { SimpleConfirmationDialogComponent } from "@components/shared/dialog/confirmation-dialog/confirmation-dialog.component";
 import { of, Subject } from "rxjs";
@@ -94,6 +96,75 @@ describe("DialogService", () => {
       afterClosed$.complete();
 
       expect(service.openDialogs.has(mockDialogRef)).toBe(false);
+    });
+
+    describe("focus after closing", () => {
+      let added: HTMLElement[];
+
+      // A menu as Material renders it: the open menu's trigger points to its panel with aria-controls.
+      function addMenu(panelId: string, triggerParent: HTMLElement = document.body) {
+        const trigger = document.createElement("button");
+        trigger.setAttribute("aria-controls", panelId);
+        triggerParent.appendChild(trigger);
+        const panel = document.createElement("div");
+        panel.className = "mat-mdc-menu-panel";
+        panel.id = panelId;
+        const entry = document.createElement("button");
+        panel.appendChild(entry);
+        document.body.appendChild(panel);
+        added.push(trigger, panel);
+        return { trigger, panel, entry };
+      }
+
+      function openedConfig(configOverride?: Partial<MatDialogConfig>): MatDialogConfig {
+        matDialogMock.open.mockReturnValue({
+          afterClosed: () => new Subject<void>().asObservable()
+        } as MatDialogRef<AbstractDialogComponent>);
+        service.openDialog({ component: TestDialogComponent, configOverride });
+        return matDialogMock.open.mock.calls[0][1];
+      }
+
+      beforeEach(() => {
+        added = [];
+      });
+
+      afterEach(() => {
+        added.forEach((element) => element.remove());
+      });
+
+      it("returns focus to the menu's trigger when opened from a menu entry", () => {
+        const { trigger, entry } = addMenu("menu-panel-a");
+        entry.focus();
+        expect(openedConfig().restoreFocus).toBe(trigger);
+      });
+
+      it("returns focus to the trigger when the menu panel itself has focus", () => {
+        const { trigger, panel } = addMenu("menu-panel-a");
+        panel.tabIndex = -1;
+        panel.focus();
+        expect(openedConfig().restoreFocus).toBe(trigger);
+      });
+
+      it("returns focus to the outermost trigger when opened from a submenu entry", () => {
+        const outer = addMenu("menu-panel-a");
+        const inner = addMenu("menu-panel-b", outer.panel);
+        inner.entry.focus();
+        expect(openedConfig().restoreFocus).toBe(outer.trigger);
+      });
+
+      it("leaves the default focus restoration when opened outside a menu", () => {
+        const button = document.createElement("button");
+        document.body.appendChild(button);
+        added.push(button);
+        button.focus();
+        expect(openedConfig()).not.toHaveProperty("restoreFocus");
+      });
+
+      it("lets the config override decide where focus goes", () => {
+        const { entry } = addMenu("menu-panel-a");
+        entry.focus();
+        expect(openedConfig({ restoreFocus: false }).restoreFocus).toBe(false);
+      });
     });
 
     it("should override default config", () => {
@@ -232,5 +303,66 @@ describe("DialogService", () => {
       mockClosedWith(result);
       await expect(service.confirmDelete(args)).resolves.toBe(expected);
     });
+  });
+});
+
+@Component({
+  imports: [MatMenuModule],
+  template: `
+    <button
+      type="button"
+      class="menu-trigger"
+      [matMenuTriggerFor]="menu">
+      Actions
+    </button>
+    <mat-menu #menu="matMenu">
+      <button
+        mat-menu-item
+        type="button"
+        (click)="openDialog()">
+        Delete
+      </button>
+    </mat-menu>
+  `
+})
+class MenuHostComponent {
+  private readonly dialogService = inject(DialogService);
+  dialogRef?: MatDialogRef<AbstractDialogComponent>;
+
+  openDialog(): void {
+    this.dialogRef = this.dialogService.openDialog({ component: TestDialogComponent });
+  }
+}
+
+describe("DialogService with a dialog opened from a menu entry", () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [MenuHostComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: MATERIAL_ANIMATIONS, useValue: { animationsDisabled: true } }
+      ]
+    });
+  });
+
+  it("returns focus to the menu's trigger when the dialog closes", async () => {
+    const fixture = TestBed.createComponent(MenuHostComponent);
+    await fixture.whenStable();
+    const trigger = fixture.nativeElement.querySelector(".menu-trigger") as HTMLButtonElement;
+
+    trigger.focus();
+    trigger.click();
+    await fixture.whenStable();
+    const entry = document.querySelector(".mat-mdc-menu-panel [mat-menu-item]") as HTMLButtonElement;
+    expect(document.activeElement).toBe(entry);
+
+    entry.click();
+    await fixture.whenStable();
+    expect(document.querySelector(".mat-mdc-menu-panel")).toBeNull();
+    expect(document.activeElement?.closest("mat-dialog-container")).not.toBeNull();
+
+    fixture.componentInstance.dialogRef!.close();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(trigger);
   });
 });

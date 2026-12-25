@@ -17,6 +17,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  **/
 import { ComponentType } from "@angular/cdk/overlay";
+import { DOCUMENT } from "@angular/common";
 import { EnvironmentInjector, inject, Injectable } from "@angular/core";
 import { MatDialog, MatDialogConfig, MatDialogRef } from "@angular/material/dialog";
 import { AbstractDialogComponent } from "@components/shared/dialog/abstract-dialog/abstract-dialog.component";
@@ -58,6 +59,7 @@ export interface DialogServiceInterface {
 export class DialogService implements DialogServiceInterface {
   private readonly dialog = inject(MatDialog);
   private readonly injector = inject(EnvironmentInjector);
+  private readonly document = inject(DOCUMENT);
   public openDialogs = new Set<MatDialogRef<AbstractDialogComponent>>();
   readonly afterAllClosed: Observable<void> = this.dialog.afterAllClosed;
 
@@ -85,11 +87,13 @@ export class DialogService implements DialogServiceInterface {
     configOverride?: Partial<MatDialogConfig<D>>;
   }): MatDialogRef<AbstractDialogComponent<D, R>, R> {
     const { component, data, configOverride } = args;
+    const menuTrigger = this.menuTriggerOfFocus();
     const config: MatDialogConfig<D> = {
       disableClose: false,
       hasBackdrop: true,
       injector: this.injector,
       data,
+      ...(menuTrigger ? { restoreFocus: menuTrigger } : {}),
       ...configOverride
     };
     const dialogRef = this.dialog.open(component, config) as MatDialogRef<AbstractDialogComponent<D, R>, R>;
@@ -102,6 +106,22 @@ export class DialogService implements DialogServiceInterface {
       });
 
     return dialogRef;
+  }
+
+  // The dialog returns focus to the element that had it when the dialog opened. For a dialog opened from a menu entry
+  // that is the entry, which is gone once the menu closes, so focus would fall to the page; the menu's trigger takes
+  // it instead. An open menu's trigger points to its panel with aria-controls. A submenu's trigger is an entry of its
+  // parent menu, so the lookup goes on up to the trigger outside all menus.
+  private menuTriggerOfFocus(): HTMLElement | null {
+    let trigger: HTMLElement | null = null;
+    let panel = this.document.activeElement?.closest<HTMLElement>(".mat-mdc-menu-panel");
+    while (panel?.id) {
+      const next = this.document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
+      if (!next) break;
+      trigger = next;
+      panel = next.closest<HTMLElement>(".mat-mdc-menu-panel");
+    }
+    return trigger;
   }
 
   async openDialogAsync<D, R>(args: {
